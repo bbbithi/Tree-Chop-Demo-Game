@@ -18,6 +18,10 @@ public sealed class SquirrelSmoreQuest : MonoBehaviour
     [SerializeField] private GameObject chairPrefab;
     [SerializeField] private GameObject squirrelPrefab;
     [SerializeField] private GameObject lighterPrefab;
+    [SerializeField] private Material marshmallowMaterial;
+
+    [Header("Lighter placement")]
+    [SerializeField] private Vector3 lighterGroundOffset = Vector3.zero;
 
     private int collected;
     private bool started;
@@ -110,7 +114,6 @@ public sealed class SquirrelSmoreQuest : MonoBehaviour
         if (completed)
             return;
         StartCoroutine(SquirrelJump());
-        SpawnLighter();
     }
 
     private void OnLighterSelected()
@@ -156,21 +159,35 @@ public sealed class SquirrelSmoreQuest : MonoBehaviour
         Vector3 towardSign = sign != null
             ? (sign.transform.position - spawnedCampfire.transform.position).normalized
             : -spawnedCampfire.transform.right;
-        Vector3 landingPosition = spawnedCampfire.transform.position + towardSign * (0.62f * campsiteScale) + Vector3.up * (0.12f * worldUnitsPerMeter);
-        Vector3 dropPosition = landingPosition + Vector3.up * (1.25f * worldUnitsPerMeter);
+        Vector3 groundPosition = spawnedCampfire.transform.position + towardSign * (0.62f * campsiteScale);
 
-        spawnedLighter = Instantiate(lighterPrefab, dropPosition, Quaternion.identity);
+        spawnedLighter = Instantiate(lighterPrefab, groundPosition, Quaternion.identity);
         spawnedLighter.name = "Quest Lighter";
         ScaleToWorldHeight(spawnedLighter, 0.26f * worldUnitsPerMeter);
+        PlaceOnGround(spawnedLighter);
+        spawnedLighter.transform.position += lighterGroundOffset;
+
         if (spawnedLighter.GetComponentInChildren<Collider>() == null)
             spawnedLighter.AddComponent<BoxCollider>();
 
         Rigidbody lighterBody = spawnedLighter.GetComponent<Rigidbody>();
         if (lighterBody == null)
             lighterBody = spawnedLighter.AddComponent<Rigidbody>();
-        lighterBody.useGravity = true;
-        lighterBody.constraints = RigidbodyConstraints.FreezeRotation;
-        lighterBody.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+        lighterBody.useGravity = false;
+        lighterBody.isKinematic = true;
+    }
+
+    private static void PlaceOnGround(GameObject target)
+    {
+        Renderer[] renderers = target.GetComponentsInChildren<Renderer>(true);
+        if (renderers.Length == 0)
+            return;
+
+        Bounds bounds = renderers[0].bounds;
+        for (int i = 1; i < renderers.Length; i++)
+            bounds.Encapsulate(renderers[i].bounds);
+
+        target.transform.position += Vector3.up * (GetGroundY() - bounds.min.y + 0.01f);
     }
 
     private void AddFirePitCenterSelector(GameObject firePit)
@@ -352,7 +369,7 @@ public sealed class SquirrelSmoreQuest : MonoBehaviour
         return null;
     }
 
-    private static void CreateMarshmallowSkewer(Transform squirrel, Vector3 firePosition, float campsiteScale, float squirrelScale)
+    private void CreateMarshmallowSkewer(Transform squirrel, Vector3 firePosition, float campsiteScale, float squirrelScale)
     {
         Transform hand = FindDescendant(squirrel, "Hand_R");
         GameObject props = new GameObject("S'mores Props");
@@ -381,7 +398,11 @@ public sealed class SquirrelSmoreQuest : MonoBehaviour
             marshmallow.transform.localScale = Vector3.one * (0.11f * campsiteScale);
             Collider marshmallowCollider = marshmallow.GetComponent<Collider>();
             if (marshmallowCollider != null) Destroy(marshmallowCollider);
-            marshmallow.GetComponent<Renderer>().material.color = new Color(1f, 0.92f, 0.72f);
+            Renderer marshmallowRenderer = marshmallow.GetComponent<Renderer>();
+            if (marshmallowMaterial != null)
+                marshmallowRenderer.sharedMaterial = marshmallowMaterial;
+            else
+                marshmallowRenderer.material.color = new Color(1f, 0.92f, 0.72f);
         }
     }
 

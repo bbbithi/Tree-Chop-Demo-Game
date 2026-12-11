@@ -266,6 +266,11 @@ public sealed class WoodPieceBasketCollector : MonoBehaviour
                 return;
             }
 
+            // A delivered piece may be between the controller and the pit.
+            // Ignore it so subsequent pit clicks still reach the fire pit.
+            if (IsDeliveredPiece(hit.collider))
+                continue;
+
             GameObject piece = ResolveWoodPiece(hit.collider);
             if (piece != null)
                 CollectPiece(piece);
@@ -328,7 +333,7 @@ public sealed class WoodPieceBasketCollector : MonoBehaviour
             body.detectCollisions = false;
         }
 
-        piece.transform.SetParent(storedPiecesRoot != null ? storedPiecesRoot : transform, false);
+        piece.transform.SetParent(storedPiecesRoot != null ? storedPiecesRoot : transform, true);
         piece.SetActive(true);
         collectedPieces.Add(piece);
         ArrangeCarriedPieces();
@@ -362,7 +367,35 @@ public sealed class WoodPieceBasketCollector : MonoBehaviour
 
     public bool IsCollectedPiece(GameObject candidate)
     {
-        return candidate != null && collectedPieces.Contains(candidate);
+        if (candidate == null)
+            return false;
+
+        foreach (GameObject collected in collectedPieces)
+        {
+            if (collected == null)
+                continue;
+            Transform collectedTransform = collected.transform;
+            if (candidate == collected || candidate.transform.IsChildOf(collectedTransform))
+                return true;
+        }
+        return false;
+    }
+
+    private bool IsDeliveredPiece(Collider candidate)
+    {
+        if (candidate == null)
+            return false;
+
+        for (int i = 0; i < deliveredPieces && i < collectedPieces.Count; i++)
+        {
+            GameObject delivered = collectedPieces[i];
+            if (delivered == null)
+                continue;
+            Transform deliveredTransform = delivered.transform;
+            if (candidate.transform == deliveredTransform || candidate.transform.IsChildOf(deliveredTransform))
+                return true;
+        }
+        return false;
     }
 
     public void BeginDeliveryPhase()
@@ -381,16 +414,13 @@ public sealed class WoodPieceBasketCollector : MonoBehaviour
             ShowNotice("Collect all 6 pieces of wood first.");
             return;
         }
+
         if (deliveredPieces < collectedPieces.Count)
         {
             DepositNextPiece(firePit);
             return;
         }
-        if (!lighterSelected)
-        {
-            ShowNotice("All wood is in the pit. Point at the lighter next.");
-            return;
-        }
+
         if (!fireIgnited)
         {
             fireIgnited = true;
@@ -401,33 +431,115 @@ public sealed class WoodPieceBasketCollector : MonoBehaviour
     private void DepositNextPiece(Transform firePit)
     {
         GameObject piece = collectedPieces[deliveredPieces];
+        int placementIndex = deliveredPieces;
         deliveredPieces++;
+
         if (piece != null)
         {
             piece.transform.SetParent(null, true);
             piece.SetActive(true);
-            float angle = deliveredPieces * 57f;
-            Vector3 offset = Quaternion.Euler(0f, angle, 0f) * Vector3.right * 0.22f;
-            piece.transform.position = firePit.position + offset + Vector3.up * 1.2f;
+
+            float worldUnitsPerMeter = GetWorldUnitsPerMeter();
+            float angle = (placementIndex + 1) * 57f;
+            Vector3 offset = Quaternion.Euler(0f, angle, 0f) * Vector3.right * (0.22f * worldUnitsPerMeter);
             piece.transform.rotation = Quaternion.Euler(0f, angle, 90f);
+
+            Vector3 visibleCenter = GetWorldBounds(piece).center;
+            Vector3 dropCenter = firePit.position + offset + Vector3.up * (1.2f * worldUnitsPerMeter);
+            piece.transform.position += dropCenter - visibleCenter;
+
             Rigidbody body = piece.GetComponent<Rigidbody>();
-            if (body != null)
-            {
-                body.isKinematic = false;
-                body.detectCollisions = true;
-                body.WakeUp();
-            }
+            if (body == null)
+                body = piece.AddComponent<Rigidbody>();
+            body.linearVelocity = Vector3.zero;
+            body.angularVelocity = Vector3.zero;
+            body.isKinematic = false;
+            body.useGravity = true;
+            body.detectCollisions = true;
+            body.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+            body.WakeUp();
+
+            StartCoroutine(RevealFirePitLogAfterLanding(piece, firePit, placementIndex));
         }
+
         PieceDelivered?.Invoke(deliveredPieces);
         if (deliveredPieces >= collectedPieces.Count)
         {
             AllPiecesDelivered?.Invoke();
-            ShowNotice("All wood delivered. Point at the lighter to ignite the fire pit.");
+            ShowNotice("All wood delivered. Point at the fire pit to light it.");
         }
         else
         {
-            ShowNotice("Wood delivered: " + deliveredPieces + " / " + collectedPieces.Count);
+            ShowNotice("Wood delivered: " + deliveredPieces + " / " + collectionGoal);
         }
+    }
+
+    private IEnumerator RevealFirePitLogAfterLanding(GameObject fallingPiece, Transform firePit, int placementIndex)
+    {
+        yield return new WaitForSeconds(0.15f);
+
+        Rigidbody body = fallingPiece != null ? fallingPiece.GetComponent<Rigidbody>() : null;
+        float landingHeight = firePit.position.y + 0.25f * GetWorldUnitsPerMeter();
+        const float timeout = 3f;
+        float elapsed = 0f;
+
+        while (fallingPiece != null && elapsed < timeout)
+        {
+            bool isStillFalling = body != null &&
+                (body.linearVelocity.sqrMagnitude > 0.04f || fallingPiece.transform.position.y > landingHeight);
+            if (!isStillFalling)
+                break;
+
+            elapsed += Time.deltaTime;
+            yield return null;
+        }
+
+        if (fallingPiece != null)
+            fallingPiece.SetActive(false);
+
+        Transform log = FindFirePitLog(firePit, placementIndex + 1);
+        if (log != null)
+            yield return StartCoroutine(ScaleInFirePitLog(log));
+    }
+
+    private static Transform FindFirePitLog(Transform firePit, int logNumber)
+    {
+        string expectedName = "Firewood_Log_" + logNumber.ToString("00");
+        foreach (Transform child in firePit.GetComponentsInChildren<Transform>(true))
+            if (child.name == expectedName)
+                return child;
+        return null;
+    }
+
+    private IEnumerator ScaleInFirePitLog(Transform log)
+    {
+        Vector3 finalScale = log.localScale;
+        log.gameObject.SetActive(true);
+        log.localScale = Vector3.zero;
+
+        const float duration = 0.28f;
+        float elapsed = 0f;
+        while (elapsed < duration)
+        {
+            elapsed += Time.deltaTime;
+            float progress = Mathf.Clamp01(elapsed / duration);
+            float eased = 1f - Mathf.Pow(1f - progress, 3f);
+            log.localScale = Vector3.LerpUnclamped(Vector3.zero, finalScale, eased);
+            yield return null;
+        }
+        log.localScale = finalScale;
+    }
+
+    private static Bounds GetWorldBounds(GameObject target)
+    {
+        Renderer[] renderers = target.GetComponentsInChildren<Renderer>(true);
+        if (renderers.Length == 0)
+            return new Bounds(target.transform.position, Vector3.zero);
+
+        Bounds bounds = renderers[0].bounds;
+        for (int i = 1; i < renderers.Length; i++)
+            bounds.Encapsulate(renderers[i].bounds);
+        return bounds;
     }
 
     private void TrySelectLighter()
